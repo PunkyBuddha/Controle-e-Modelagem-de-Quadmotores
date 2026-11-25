@@ -1,0 +1,19 @@
+# Ambientes virtuais e caches Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Configurações locais de IDE
+.vscode/
+
+# Binários C++ e temporários
+crazyflie_indi_simulation
+*.o
+*.out
+
+# Arquivos temporários do MATLAB e saídas geradas
+*.asv
+*.mex*
+*.avi
+resultados_cpp.csv
