@@ -25,6 +25,7 @@ import os
 import sys
 import numpy as np
 from scipy.linalg import expm
+import time
 
 def usar_venv_do_projeto():
     """Se o script for executado com outro interpretador (ex.: /bin/python3),
@@ -129,7 +130,7 @@ def planejador(t, X, T, T_fim, T_run, t_end_takeoff, fase, wp, t_wp, tipo="lemni
         Xd_2dot = np.zeros(3)
         if np.sqrt((Xd[0] - X[0])**2 + (Xd[1] - X[1])**2) < 0.1:
             t_wp += T_run
-            if t_wp >= 5.0 and wp < len(waypoints) - 1:
+            if t_wp >= 4.0 and wp < len(waypoints) - 1:
                 wp += 1
                 t_wp = 0.0
                 Xd = waypoints[wp]
@@ -140,7 +141,7 @@ def planejador(t, X, T, T_fim, T_run, t_end_takeoff, fase, wp, t_wp, tipo="lemni
             w = (2 * np.pi) / T
             fase = w * (t - t_end_takeoff)
         elif T_fim > T:
-            T_fim = max(T, T_fim - 0.005)
+            T_fim = max(T, T_fim - 0.01)
             w = (2 * np.pi) / T_fim
             fase = fase + w * T_run
         else:
@@ -156,9 +157,9 @@ def planejador(t, X, T, T_fim, T_run, t_end_takeoff, fase, wp, t_wp, tipo="lemni
 # =============================================================================
 # SIMULAÇÃO
 # =============================================================================
-def simular(trajetoria="lemniscata", animar=True, escala_atitude=1.0, a_max_override=None):
+def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitude=1.0, a_max_override=None):
     # timers
-    T_exp = 120.0       # Tempo de experimento
+    T_exp = 60.0       # Tempo de experimento
     T_run = 1.0 / 30.0  # Período do experimento
     T_draw = 0.0
     idle_time = 2
@@ -166,6 +167,9 @@ def simular(trajetoria="lemniscata", animar=True, escala_atitude=1.0, a_max_over
     t_end_takeoff = 0
     wp = 0
     t_wp = 0.0
+
+    t_run = time.perf_counter()
+    tempo = []
 
     # Estados
     X = np.zeros(3)
@@ -191,28 +195,17 @@ def simular(trajetoria="lemniscata", animar=True, escala_atitude=1.0, a_max_over
     rate_max = np.deg2rad(300.0) # Limite das taxas angulares p, q, r (300°/s em rad/s)
 
     # Ganhos
-    Kd = np.diag([3.5, 5.0, 4.5])
-    Kp = np.diag([5.0, 5.0, 5.0])
-    Kr = 10.0
-    K_psi = 3.0
+    Kd = np.diag([4.5, 6.0, 5.5])
+    Kp = np.diag([6.0, 6.0, 6.0])
+    Kr = 15.0
+    K_phi, K_theta, K_psi = 15.0, 15.0, 15.0
 
-    # Vetor de tempo equivalente a  0:T_run:T_exp  do MATLAB
-    n_passos = int(round(T_exp / T_run)) + 1
-    tempo = np.arange(n_passos) * T_run
-
-    # Vetores de armazenamento (pré-alocados; colunas = amostras, como no MATLAB)
-    pd = np.zeros((3, n_passos))      # Posição desejada
-    pr = np.zeros((3, n_passos))      # Posição realizada
-    pveld = np.zeros((3, n_passos))   # Velocidade desejada
-    pvelr = np.zeros((3, n_passos))   # Velocidade realizada
-    paccd = np.zeros((3, n_passos))   # Aceleração desejada
-    paccr = np.zeros((3, n_passos))   # Aceleração realizada
-    pu = np.zeros((4, n_passos))      # Esforço físico [thrust_ref (m/s²), p, q, r (rad/s)]
-    pu_drone = np.zeros((4, n_passos))  # Comando p/ drone real [PWM, p, q, r (°/s)]
-    pibks = np.zeros((4, n_passos))   # Mantido por compatibilidade
-    patt = np.zeros((3, n_passos))    # Atitude realizada [phi, theta, psi] (rad)
-    ppsid = np.zeros(n_passos)        # Orientação desejada (psi_d)
-    ppsir = np.zeros(n_passos)        # Orientação realizada (psi)
+    tempo = []
+    pd, pr = [], []
+    pveld, pvelr = [], []
+    paccd, paccr = [], []
+    pu, pu_drone, pibks, patt = [], [], [], []
+    ppsid, ppsir = [], []
 
     # Figura de animação
     if animar:
@@ -221,121 +214,180 @@ def simular(trajetoria="lemniscata", animar=True, escala_atitude=1.0, a_max_over
         ax = fig.add_subplot(111, projection="3d")
     l = 0.22  # meia-envergadura dos braços na animação (m)
 
-    for k, t in enumerate(tempo):
-        X_dot_ant = X_dot   # Recebe velocidade anterior
-        X_2dot_ant = X_2dot  # Recebe aceleração anterior
-        
+    
+    t_exp = t_run = time.perf_counter()
+    while (time.perf_counter() - t_exp) < T_exp:
+        dt = time.perf_counter() - t_run
+        if dt >= T_run:
+            freq = time.perf_counter()
+            t = time.perf_counter() - t_exp
+            tempo.append(t)
+            t_run = time.perf_counter()
+            t_corpo = time.perf_counter()
+            X_dot_ant = X_dot   # Recebe velocidade anterior
+            X_2dot_ant = X_2dot  # Recebe aceleração anterior
+            
 
-        # ---------------- PLANEJADOR DE MOVIMENTO ----------------
-        if t < takeoff_time:
-            Xd, Xd_dot, Xd_2dot, t_end_takeoff = takeoff(t, X_inicial)
+            # ---------------- PLANEJADOR DE MOVIMENTO ----------------
+            if t < takeoff_time:
+                Xd, Xd_dot, Xd_2dot, t_end_takeoff = takeoff(t, X_inicial)
+            else:
+                Xd, Xd_dot, Xd_2dot, fase, T_fim, wp, t_wp = planejador(t, X, T, T_fim, T_run, t_end_takeoff, fase, wp, t_wp, trajetoria)
+
+            # Orientação desejada
+            psid = np.array([np.arctan2(Xd_dot[1], Xd_dot[0]), 0.0])
+
+            pd.append(Xd.copy())
+            pveld.append(Xd_dot.copy()) 
+            paccd.append(Xd_2dot.copy())
+            ppsid.append(psid[0])
+
+            # ---------------- LEI DE CONTROLE ----------------
+            eX = Xd - X
+            X_2dot_ref = Xd_2dot + Kd@(Xd_dot-X_dot) + Kp@(eX)
+
+            if trajetoria == "waypoints":
+                X_2dot_ref = np.clip(X_2dot_ref, -2.0, 2.0)
+            
+            if controle == "icuas":
+                Kw = np.array([[0, -r_ref, q_ref], [r_ref, 0, -p_ref], [-q_ref, p_ref, 0]])
+                R = Ro @ expm(Kw*T_run)
+                Ro = R 
+                
+                thrust_ref = (X_2dot_ref[2] + 9.81) / (max(np.cos(phi) * np.cos(theta),0.5))
+                # Conversão digital (60k / a_max) e limitador de empuxo em [0, 60000] PWM
+                thrust_pwm = empuxo_para_pwm(thrust_ref, a_max=a_max, pwm_max=pwm_max)
+                # thrust_ref = thrust_pwm * (a_max / pwm_max)
+
+                A_inv = np.linalg.pinv(np.array([[-R[0,1], R[0,0]], [-R[1,1], R[1,0]]]))
+
+                R13_d = X_2dot_ref[0] / thrust_ref
+                R23_d = X_2dot_ref[1] / thrust_ref
+                R_dot13 = Kr * (R13_d - R[0, 2])
+                R_dot23 = Kr * (R23_d - R[1, 2])
+
+                p_ref = A_inv[0,0]*R_dot13 + A_inv[0,1]*R_dot23
+                q_ref = A_inv[1,0]*R_dot13 + A_inv[1,1]*R_dot23
+                p_ref = sat(p_ref, rate_max)
+                q_ref = sat(q_ref, rate_max)
+
+                B_inv = np.linalg.pinv(np.array([[1, 0, -np.sin(theta)],[0, np.cos(phi), np.cos(theta)*np.sin(phi)],[0, -np.sin(phi), np.cos(phi)*np.cos(theta)]]))
+
+                theta_dot = B_inv[1,0]*p_ref + B_inv[1,1]*q_ref + B_inv[1,2]*r_ref
+
+                psi_til = psid[0] - psi 
+                # Filtro para otimização de caminho para orientação
+                if abs(psi_til) > np.pi:
+                    psi_til = psi_til - np.sign(psi_til) * 2 * np.pi
+
+                psi_dot_ref = psid[1] + K_psi * psi_til       # Vel. de referência em psi
+                psi_dot_ref = sat(psi_dot_ref, psi_max)       # Limitador em psi (rad/s)
+
+                r_ref = -np.sin(phi)*theta_dot + np.cos(phi)*np.cos(theta)*psi_dot_ref
+                r_ref = sat(r_ref, rate_max)                  # Limitador de 300°/s em r_ref
+            
+            if controle=="linear":
+
+                R = np.array([[np.cos(psi), -np.sin(psi), 0],[np.sin(psi), np.cos(psi), 0], [0, 0, 1]])
+
+                acc_b = R.T @ X_2dot_ref
+
+                thrust_ref = (X_2dot_ref[2] + 9.81) / (max(np.cos(phi) * np.cos(theta),0.5))
+                # Conversão digital (60k / a_max) e limitador de empuxo em [0, 60000] PWM
+                thrust_pwm = empuxo_para_pwm(thrust_ref, a_max=a_max, pwm_max=pwm_max)
+
+                phid = -acc_b[1]/thrust_ref
+                thetad = acc_b[0]/thrust_ref
+
+                phi_dot_ref = K_phi*(phid - phi)
+                theta_dot_ref = K_theta*(thetad - theta)
+                psi_til = psid[0] - psi 
+                # Filtro para otimização de caminho para orientação
+                if abs(psi_til) > np.pi:
+                    psi_til = psi_til - np.sign(psi_til) * 2 * np.pi
+                psi_dot_ref = psid[1] + K_psi * psi_til       # Vel. de referência em psi
+                psi_dot_ref = sat(psi_dot_ref, psi_max)       # Limitador em psi (rad/s)
+                
+                p_ref, q_ref, r_ref = sat(phi_dot_ref, rate_max), sat(theta_dot_ref, rate_max), sat(psi_dot_ref,rate_max)
+
+
+
+            u = np.array([thrust_ref, p_ref, q_ref, r_ref])
+            u_drone = np.array([thrust_pwm, np.rad2deg(p_ref), np.rad2deg(q_ref), np.rad2deg(r_ref)])  
+
+            # ---------------- SIMULAÇÃO ----------------
+            if controle == "icuas":
+                phi = np.arctan2(R[2,1], R[2,2])
+                theta = -np.arcsin(R[2,0])
+                psi = np.arctan2(R[1,0], R[0,0])
+                X_2dot = thrust_ref * (R @ np.array([0.0, 0.0, 1.0])) - np.array([0.0, 0.0, 9.81])
+            
+            if controle == "linear":
+                phi = phi + p_ref * T_run
+                theta = theta + q_ref * T_run
+                psi = psi + r_ref * T_run
+                X_2dot[:2] = R[:2, :2] @ (thrust_ref * np.array([theta, -phi]))
+                X_2dot[2] = thrust_ref * np.cos(phi) * np.cos(theta) - 9.81
+
+            
+
+            X_dot = X_dot + X_2dot * T_run
+            X = X + X_dot * T_run
+
+            pr.append(X.copy())
+            pvelr.append(X_dot.copy())
+            patt.append([phi, theta, psi])
+            ppsir.append(psi)
+            pu.append(u.copy())
+            pu_drone.append(u_drone.copy())
+            paccr.append(X_2dot.copy())
+
+            # ---------------- Animação ----------------
+            T_draw += T_run
+            if animar and T_draw > 0.25:
+                theta_real = theta
+                phi_real = phi
+                pd_arr = np.column_stack(pd)
+                pr_arr = np.column_stack(pr)
+                ax.cla()
+                ax.plot(pd_arr[0], pd_arr[1], pd_arr[2], "b--", lw=1)
+                ax.plot(pr_arr[0], pr_arr[1], pr_arr[2], "g", lw=1)
+                desenhar_quadrimotor(
+                    ax, X, psi,
+                    theta_real * escala_atitude,
+                    phi_real * escala_atitude,
+                    l=l,
+                )
+                ax.plot([Xd[0]], [Xd[1]], [Xd[2]], "b*")
+                ax.set_xlim(-2, 2); ax.set_ylim(-2, 2); ax.set_zlim(0, 2)
+                ax.set_box_aspect([1, 1, 0.5])
+                ax.set_xlabel("x (m)"); ax.set_ylabel("y (m)"); ax.set_zlabel("z (m)")
+                ax.set_title(
+                    f"t = {t:4.1f} s | roll = {np.rad2deg(phi_real):+5.1f}°  "
+                    f"pitch = {np.rad2deg(theta_real):+5.1f}°  "
+                    f"yaw = {np.rad2deg(psi):+6.1f}°"
+                )
+                T_draw = 0.0
+                plt.pause(0.001)
+
+            
         else:
-            Xd, Xd_dot, Xd_2dot, fase, T_fim, wp, t_wp = planejador(t, X, T, T_fim, T_run, t_end_takeoff, fase, wp, t_wp, trajetoria)
-
-        # Orientação desejada
-        psid = np.array([np.arctan2(Xd_dot[1], Xd_dot[0]), 0.0])
-
-        pd[:, k] = Xd
-        pveld[:, k] = Xd_dot
-        paccd[:, k] = Xd_2dot
-        ppsid[k] = psid[0]
-
-        # ---------------- LEI DE CONTROLE ----------------
-        eX = Xd - X
-        X_2dot_ref = Xd_2dot + Kd@(Xd_dot-X_dot) + Kp@(eX)
-        if trajetoria == "waypoints":
-            X_2dot_ref = np.clip(X_2dot_ref, -2.0, 2.0)
-        Kw = np.array([[0, -r_ref, q_ref], [r_ref, 0, -p_ref], [-q_ref, p_ref, 0]])
-        R = Ro @ expm(Kw*T_run)
-        Ro = R 
-        
-        thrust_ref = (X_2dot_ref[2] + 9.81) / (np.cos(phi) * np.cos(theta))
-        # Conversão digital (60k / a_max) e limitador de empuxo em [0, 60000] PWM
-        thrust_pwm = empuxo_para_pwm(thrust_ref, a_max=a_max, pwm_max=pwm_max)
-        thrust_ref = thrust_pwm * (a_max / pwm_max)
-
-        A_inv = np.linalg.pinv(np.array([[-R[0,1], R[0,0]], [-R[1,1], R[1,0]]]))
-
-        R13_d = X_2dot_ref[0] / thrust_ref
-        R23_d = X_2dot_ref[1] / thrust_ref
-        R_dot13 = Kr * (R13_d - R[0, 2])
-        R_dot23 = Kr * (R23_d - R[1, 2])
-
-        p_ref = A_inv[0,0]*R_dot13 + A_inv[0,1]*R_dot23
-        q_ref = A_inv[1,0]*R_dot13 + A_inv[1,1]*R_dot23
-        p_ref = sat(p_ref, rate_max)
-        q_ref = sat(q_ref, rate_max)
-
-        B_inv = np.linalg.pinv(np.array([[1, 0, -np.sin(theta)],[0, np.cos(phi), np.cos(theta)*np.sin(phi)],[0, -np.sin(phi), np.cos(phi)*np.cos(theta)]]))
-
-        theta_dot = B_inv[1,0]*p_ref + B_inv[1,1]*q_ref + B_inv[1,2]*r_ref
-
-        psi_til = psid[0] - psi 
-        # Filtro para otimização de caminho para orientação
-        if abs(psi_til) > np.pi:
-            psi_til = psi_til - np.sign(psi_til) * 2 * np.pi
-
-        psi_dot_ref = psid[1] + K_psi * psi_til       # Vel. de referência em psi
-        psi_dot_ref = sat(psi_dot_ref, psi_max)       # Limitador em psi (rad/s)
-
-        r_ref = -np.sin(phi)*theta_dot + np.cos(phi)*np.cos(theta)*psi_dot_ref
-        r_ref = sat(r_ref, rate_max)                  # Limitador de 300°/s em r_ref
-
-        u = np.array([thrust_ref, p_ref, q_ref, r_ref])
-        u_drone = np.array([thrust_pwm, np.rad2deg(p_ref), np.rad2deg(q_ref), np.rad2deg(r_ref)])  
-
-        # ---------------- SIMULAÇÃO ----------------
-        phi = np.arctan2(R[2,1], R[2,2])
-        theta = -np.arcsin(R[2,0])
-        psi = np.arctan2(R[1,0], R[0,0])
-
-        X_2dot = thrust_ref * (R @ np.array([0.0, 0.0, 1.0])) - np.array([0.0, 0.0, 9.81])
-
-        X_dot = X_dot + X_2dot * T_run
-        X = X + X_dot * T_run
-
-        pr[:, k] = X
-        pvelr[:, k] = X_dot
-        patt[:, k] = [phi, theta, psi]
-        ppsir[k] = psi
-        pu[:, k] = u
-        pu_drone[:, k] = u_drone
-        paccr[:, k] = X_2dot
-
-        # ---------------- Animação ----------------
-        T_draw += T_run
-        if animar and T_draw > 0.25:
-            theta_real = theta
-            phi_real = phi
-            ax.cla()
-            ax.plot(pd[0, :k+1], pd[1, :k+1], pd[2, :k+1], "b--", lw=1)
-            ax.plot(pr[0, :k+1], pr[1, :k+1], pr[2, :k+1], "g", lw=1)
-            desenhar_quadrimotor(
-                ax, X, psi,
-                theta_real * escala_atitude,
-                phi_real * escala_atitude,
-                l=l,
-            )
-            ax.plot([Xd[0]], [Xd[1]], [Xd[2]], "b*")
-            ax.set_xlim(-2, 2); ax.set_ylim(-2, 2); ax.set_zlim(0, 2)
-            ax.set_box_aspect([1, 1, 0.5])
-            ax.set_xlabel("x (m)"); ax.set_ylabel("y (m)"); ax.set_zlabel("z (m)")
-            ax.set_title(
-                f"t = {t:4.1f} s | roll = {np.rad2deg(phi_real):+5.1f}°  "
-                f"pitch = {np.rad2deg(theta_real):+5.1f}°  "
-                f"yaw = {np.rad2deg(psi):+6.1f}°"
-            )
-            T_draw = 0.0
-            plt.pause(0.001)
+            time.sleep(0.0005) 
 
     if animar:
-        plt.ioff()
+                plt.ioff()
 
-    return dict(tempo=tempo, pd=pd, pr=pr, pveld=pveld, pvelr=pvelr,
-                paccd=paccd, paccr=paccr, pu=pu, pu_drone=pu_drone, pibks=pibks,
-                patt=patt, ppsid=ppsid, ppsir=ppsir,
-                a_max=a_max, pwm_max=pwm_max, rate_max=rate_max)
-
+    return dict(
+    tempo=np.asarray(tempo),
+    pd=np.column_stack(pd), pr=np.column_stack(pr),
+    pveld=np.column_stack(pveld), pvelr=np.column_stack(pvelr),
+    paccd=np.column_stack(paccd), paccr=np.column_stack(paccr),
+    pu=np.column_stack(pu), pu_drone=np.column_stack(pu_drone),
+    pibks=np.zeros((4, len(tempo))), patt=np.column_stack(patt),
+    ppsid=np.asarray(ppsid), ppsir=np.asarray(ppsir),
+    a_max=a_max, pwm_max=pwm_max, rate_max=rate_max,
+)
+        
 
 # =============================================================================
 # GRÁFICOS
@@ -485,6 +537,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Simulação Crazyflie INDI/IBKS")
     parser.add_argument("--trajetoria", default="lemniscata",
                         choices=["lemniscata", "waypoints"])
+    parser.add_argument("--controle", default="icuas",
+                        choices=["linear", "icuas"])
     parser.add_argument("--sem-animacao", action="store_true",
                         help="Desativa a animação 3D durante a simulação")
     parser.add_argument("--escala-atitude", type=float, default=1.0,
@@ -493,7 +547,7 @@ if __name__ == "__main__":
                         help="Aceleração específica máxima (m/s²) correspondente a 60k PWM")
     args = parser.parse_args()
 
-    resultados = simular(args.trajetoria, animar=not args.sem_animacao,
+    resultados = simular(args.trajetoria, args.controle, animar=not args.sem_animacao,
                          escala_atitude=args.escala_atitude,
                          a_max_override=args.a_max)
     plotar(resultados)
