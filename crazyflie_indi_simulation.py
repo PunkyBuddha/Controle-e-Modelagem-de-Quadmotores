@@ -23,9 +23,9 @@ Dependências: numpy, matplotlib
 import argparse
 import os
 import sys
-import numpy as np
-from scipy.linalg import expm
+
 import time
+
 
 def usar_venv_do_projeto():
     """Se o script for executado com outro interpretador (ex.: /bin/python3),
@@ -46,6 +46,9 @@ try:
     import numpy as np
     import matplotlib.pyplot as plt
     from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  (registra projeção 3d)
+    import numpy as np
+    from scipy.linalg import expm
+    import pygame
 except Exception as erro:  # numpy/matplotlib ausentes ou incompatíveis
     sys.exit(
         f"Erro ao importar numpy/matplotlib: {erro}\n\n"
@@ -116,8 +119,23 @@ def takeoff(t, X_inicial):
     
     return Xd, Xd_dot, Xd_2dot, t_end_takeoff
 
+def land(T_run, t_land, X, X_land):
+    Xd = np.array([X_land[0], X_land[1], 0.1])
+    Xd_dot = np.zeros(3)
+    Xd_2dot = np.zeros(3)
+    if np.abs(Xd[2] - X[2]) < 0.05:
+        t_land += T_run
+    if X[2] <= 0.02:
+        t_land += T_run
+    return Xd, Xd_dot, Xd_2dot, t_land
+
 def planejador(t, X, T, T_fim, T_run, t_end_takeoff, fase, wp, t_wp, tipo="lemniscata"):
-    if tipo == "waypoints":
+    if tipo == "posicionamento":
+        Xd = np.array([0.0, 0.0, 1.0])
+        Xd_dot = np.zeros(3)
+        Xd_2dot = np.zeros(3)
+        return Xd, Xd_dot, Xd_2dot, fase, T_fim, wp, t_wp
+    elif tipo == "waypoints":
         w1, w2, w3, w4, w5 = (np.array([-1.0, 1.0, 1.0]),
             np.array([-1.0, -1.0, 1.0]),
             np.array([ 1.0,  1.0, 1.0]),
@@ -159,23 +177,34 @@ def planejador(t, X, T, T_fim, T_run, t_end_takeoff, fase, wp, t_wp, tipo="lemni
 # =============================================================================
 def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitude=1.0, a_max_override=None):
     # timers
-    T_exp = 60.0       # Tempo de experimento
-    T_run = 1.0 / 30.0  # Período do experimento
+    T_exp = 900.0       # Tempo de experimento
+    T_run = 1.0 / 50.0  # Período do experimento
     T_draw = 0.0
     idle_time = 2
     takeoff_time = idle_time + 3
+    land_time = T_exp - 10.0
     t_end_takeoff = 0
     wp = 0
     t_wp = 0.0
+    t_land = 0.0
 
     t_run = time.perf_counter()
     tempo = []
+
+    # Equivalente a: J = vrjoystick(1);
+    pygame.init()
+    pygame.joystick.init()
+    J = pygame.joystick.Joystick(0) 
+    J.init()
+
+    pousar = False
 
     # Estados
     X = np.zeros(3)
     X_dot = np.zeros(3)
     X_2dot = np.zeros(3)
     X_inicial = np.zeros(3)
+    X_land = None
     psi = 0.0
     nuo = np.zeros(2)
     R = np.diag([1,1,1])
@@ -188,7 +217,7 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
     T = 5.55 # Periodo da trajetória
     T_fim = T + 10
     fase = 0
-    X_ant = np.zeros(3)      # Vetor de posição anterior (uso com optitrack)
+    X_ant = np.zeros(3)   
     psi_max = np.deg2rad(100)
     a_max = 20.0 if a_max_override is None else float(a_max_override)  # Aceleração máx. (m/s²) -> 60k PWM
     pwm_max = 60000              # Limite superior de PWM no Crazyflie real
@@ -224,15 +253,26 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
             tempo.append(t)
             t_run = time.perf_counter()
             t_corpo = time.perf_counter()
-            X_dot_ant = X_dot   # Recebe velocidade anterior
-            X_2dot_ant = X_2dot  # Recebe aceleração anterior
+            X_ant = X
+            X_dot_ant = X_dot   
+            X_2dot_ant = X_2dot  
+            
+
+            pygame.event.pump()  # obrigatório para atualizar as leituras do controle
+            Analog = [J.get_axis(i) for i in range(J.get_numaxes())]       # [-1.0, 1.0]
+            Digital = [J.get_button(i) for i in range(J.get_numbuttons())]  # 0 ou 1
             
 
             # ---------------- PLANEJADOR DE MOVIMENTO ----------------
             if t < takeoff_time:
                 Xd, Xd_dot, Xd_2dot, t_end_takeoff = takeoff(t, X_inicial)
+            elif t >= land_time or pousar == True:
+                if X_land is None:
+                    X_land = X.copy() 
+                Xd, Xd_dot, Xd_2dot, t_land = land(T_run, t_land, X, X_land)
             else:
                 Xd, Xd_dot, Xd_2dot, fase, T_fim, wp, t_wp = planejador(t, X, T, T_fim, T_run, t_end_takeoff, fase, wp, t_wp, trajetoria)
+
 
             # Orientação desejada
             psid = np.array([np.arctan2(Xd_dot[1], Xd_dot[0]), 0.0])
@@ -268,8 +308,6 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
 
                 p_ref = A_inv[0,0]*R_dot13 + A_inv[0,1]*R_dot23
                 q_ref = A_inv[1,0]*R_dot13 + A_inv[1,1]*R_dot23
-                p_ref = sat(p_ref, rate_max)
-                q_ref = sat(q_ref, rate_max)
 
                 B_inv = np.linalg.pinv(np.array([[1, 0, -np.sin(theta)],[0, np.cos(phi), np.cos(theta)*np.sin(phi)],[0, -np.sin(phi), np.cos(phi)*np.cos(theta)]]))
 
@@ -284,7 +322,6 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
                 psi_dot_ref = sat(psi_dot_ref, psi_max)       # Limitador em psi (rad/s)
 
                 r_ref = -np.sin(phi)*theta_dot + np.cos(phi)*np.cos(theta)*psi_dot_ref
-                r_ref = sat(r_ref, rate_max)                  # Limitador de 300°/s em r_ref
             
             if controle=="linear":
 
@@ -308,13 +345,39 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
                 psi_dot_ref = psid[1] + K_psi * psi_til       # Vel. de referência em psi
                 psi_dot_ref = sat(psi_dot_ref, psi_max)       # Limitador em psi (rad/s)
                 
-                p_ref, q_ref, r_ref = sat(phi_dot_ref, rate_max), sat(theta_dot_ref, rate_max), sat(psi_dot_ref,rate_max)
+               
+            # SEGURANÇA
+            if abs(Analog[1]) > 0.1 or abs(Analog[0]) > 0.1 or abs(Analog[3]) > 0.1 or abs(Analog[4]) > 0.1:
+                p_ref = 0.1*Analog[3]
+                q_ref = -0.1*Analog[4]
+                r_ref = -0.5*Analog[0]
+                X_2dot_ref[2] = -0.5*Analog[1]
+            
+            if Digital[0] == 1:
+                pousar = True
+                print("Pouso solicitado pelo Joystick")
+            
+            if np.sum(np.abs(X - X_ant)) == 0:
+                if (time.perf_counter() - t_corpo) > 0.5:
+                    pousar = True
+                    print("Corpo perdio por 500ms")
+            else:
+                t_corpo = time.perf_counter()
+            
+            if np.abs(X[0]) > 2.0 or np.abs(X[1]) > 1.5 or np.abs(X[2]) > 1.5:
+                pousar = True
+                print("Bateu na parede virtual")
 
+            thrust_ref = (X_2dot_ref[2] + 9.81) / (max(np.cos(phi) * np.cos(theta),0.5))
 
-
+            if t_land >= 3.0:
+                p_ref, q_ref, r_ref, thrust_ref = 0.0, 0.0, 0.0, 0.0
+                 
+            p_ref, q_ref, r_ref = sat(phi_dot_ref, rate_max), sat(theta_dot_ref, rate_max), sat(psi_dot_ref,rate_max)
             u = np.array([thrust_ref, p_ref, q_ref, r_ref])
             u_drone = np.array([thrust_pwm, np.rad2deg(p_ref), np.rad2deg(q_ref), np.rad2deg(r_ref)])  
-
+            
+            
             # ---------------- SIMULAÇÃO ----------------
             if controle == "icuas":
                 phi = np.arctan2(R[2,1], R[2,2])
@@ -334,6 +397,10 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
             X_dot = X_dot + X_2dot * T_run
             X = X + X_dot * T_run
 
+            if X[2] <= 0.0 and X_dot[2] < 0.0:
+                X[2] = 0.0
+                X_dot[:] = 0.0  # apoia no chão e zera a velocidade
+
             pr.append(X.copy())
             pvelr.append(X_dot.copy())
             patt.append([phi, theta, psi])
@@ -341,6 +408,9 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
             pu.append(u.copy())
             pu_drone.append(u_drone.copy())
             paccr.append(X_2dot.copy())
+
+            if t_land >= 8.0:
+                    break 
 
             # ---------------- Animação ----------------
             T_draw += T_run
@@ -536,7 +606,7 @@ def plotar(r):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Simulação Crazyflie INDI/IBKS")
     parser.add_argument("--trajetoria", default="lemniscata",
-                        choices=["lemniscata", "waypoints"])
+                        choices=["lemniscata", "waypoints", "posicionamento"])
     parser.add_argument("--controle", default="icuas",
                         choices=["linear", "icuas"])
     parser.add_argument("--sem-animacao", action="store_true",
