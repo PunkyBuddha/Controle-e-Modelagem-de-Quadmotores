@@ -11,9 +11,12 @@ __pycache__/
 crazyflie_indi_simulation
 *.o
 *.out
+resultados_cpp.csv
 
-# Arquivos temporários do MATLAB e saídas geradas
+# Arquivos locais mantidos apenas para consulta
+*.m
 *.asv
 *.mex*
 *.avi
-resultados_cpp.csv
+crazyflie_indi_simulation.cpp
+plotar_csv.py

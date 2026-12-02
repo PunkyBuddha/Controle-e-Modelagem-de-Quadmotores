@@ -31,7 +31,7 @@ from geometry_msgs.msg import Twist
 from geometry_msgs.msg import PoseStamped
 from scipy.spatial.transform import Rotation
 
-rospy.init_node("controle_CF")
+rospy.init_node("controle_CF", disable_signals=True)
 
 def usar_venv_do_projeto():
     """Se o script for executado com outro interpretador (ex.: /bin/python3),
@@ -112,27 +112,34 @@ def desenhar_quadrimotor(ax, X, psi, theta, phi, l=0.22):
 # PLANEJADOR DE MOVIMENTO
 # =============================================================================
 def takeoff(t, X_inicial):
-    Xd = np.array([X_inicial[0], X_inicial[1], 1.0])
-    Xd_dot = np.zeros(3)
-    Xd_2dot = np.zeros(3)
-    t_end_takeoff = t
+    if t < 5:
+        Xd = np.array([X_inicial[0], X_inicial[1], 0.7])
+        Xd_dot = np.zeros(3)
+        Xd_2dot = np.zeros(3)
+        psid = np.zeros(2)
+        t_end_takeoff = t
+    else:
+        Xd = np.array([0, 0, 1])
+        Xd_dot = np.zeros(3)
+        Xd_2dot = np.zeros(3)
+        psid = np.zeros(2)
+        t_end_takeoff = t
     
-    return Xd, Xd_dot, Xd_2dot, t_end_takeoff
+    return Xd, Xd_dot, Xd_2dot, psid, t_end_takeoff
 
-def adapt_amax(a_max, T_run, K_amax, eX):
-    a_max_dot = -K_amax*eX[2]
+def adapt_amax(a_max, T_run, K_amax, X, Xd):
+    a_max_dot = -K_amax*(Xd[2]-X[2])
     a_max = a_max + a_max_dot*T_run
     return a_max
 
 def land(T_run, t_land, X, X_land):
-    Xd = np.array([X_land[0], X_land[1], 0.1])
+    Xd = np.array([X_land[0], X_land[1], 0.05])
     Xd_dot = np.zeros(3)
     Xd_2dot = np.zeros(3)
-    if np.abs(Xd[2] - X[2]) < 0.05:
+    psid = np.zeros(2)
+    if X[2] <= 0.15 or t_land > 0.0:
         t_land += T_run
-    if X[2] <= 0.02:
-        t_land += T_run
-    return Xd, Xd_dot, Xd_2dot, t_land
+    return Xd, Xd_dot, Xd_2dot, psid, t_land
 
 def planejador(t, X, T, T_fim, T_run, t_end_takeoff, fase, wp, t_wp, tipo="lemniscata"):
     if tipo == "posicionamento":
@@ -187,9 +194,9 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
     def cb_is_flying(msg):
         flying["is_flying"] = bool(msg.data)
 
-    rospy.Subscriber("/cf6/crazyflieIsFlying", Bool, cb_is_flying, queue_size=1)
+    rospy.Subscriber("/cf1/crazyflieIsFlying", Bool, cb_is_flying, queue_size=1)
 
-    pub = rospy.Publisher("/cf6/cmd_vel", Twist, queue_size=1)
+    pub = rospy.Publisher("/cf1/cmd_vel", Twist, queue_size=1)
     msg = Twist()
     rospy.sleep(0.5) 
 
@@ -198,17 +205,17 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
     def cb_pose(msg):
         pose["pose"] = msg
 
-    rospy.Subscriber("/natnet_ros/cf6/pose", PoseStamped, cb_pose, queue_size=1)
+    rospy.Subscriber("/natnet_ros/cf1/pose", PoseStamped, cb_pose, queue_size=1)
 
     while pose["pose"] is None and not rospy.is_shutdown():
         time.sleep(0.02)
 
     # timers
     T_exp = 900.0       # Tempo de experimento
-    T_run = 1.0 / 50.0  # Período do experimento
+    T_run = 1.0 / 30.0  # Período do experimento
     T_draw = 0.0
     idle_time = 2
-    takeoff_time = idle_time + 3
+    takeoff_time = idle_time + 6
     land_time = T_exp - 10.0
     t_end_takeoff = 0
     wp = 0
@@ -231,6 +238,9 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
     X_dot = np.zeros(3)
     X_2dot = np.zeros(3)
     X_inicial = np.zeros(3)
+    X_ant = np.array([0,0,0])
+    X_dot_ant = np.array([0,0,0])   
+    X_2dot_ant = np.array([0,0,0])  
     X_land = None
     psi = 0.0
     nuo = np.zeros(2)
@@ -238,7 +248,7 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
     Ro = np.diag([1,1,1])
     p_ref, q_ref, r_ref = 0, 0, 0 
     phi, theta, psi = 0, 0, 0
-    alfa = 0.9
+    alfa = 0.5
 
     # Parametros
     # w = (2*np.pi) / T     # Frequência da trajetória (5° = 2pi/13; 20° = 2pi/7.13; 35° = 2pi/6.2; 45° = 2pi/5.55)
@@ -252,11 +262,11 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
     rate_max = np.deg2rad(300.0) # Limite das taxas angulares p, q, r (300°/s em rad/s)
 
     # Ganhos
-    Kd = np.diag([4.5, 6.0, 5.5])
-    Kp = np.diag([6.0, 6.0, 6.0])
-    Kr = 15.0
-    K_phi, K_theta, K_psi = 15.0, 15.0, 15.0
-    K_amax = 1.0
+    Kd = np.diag([2.5, 3.0, 2.5])
+    Kp = np.diag([3.0, 3.0, 3.0])
+    Kr = 10.0
+    K_phi, K_theta, K_psi = 5.0, 5.0, 5.0
+    K_amax = 2.0
 
     tempo = []
     pd, pr = [], []
@@ -264,6 +274,7 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
     paccd, paccr = [], []
     pu, pu_drone, pibks, patt = [], [], [], []
     ppsid, ppsir = [], []
+    pamax, pthrust = [], []
 
     # Figura de animação
     if animar:
@@ -272,10 +283,10 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
         ax = fig.add_subplot(111, projection="3d")
     l = 0.22  # meia-envergadura dos braços na animação (m)
 
-    rospy.wait_for_service("/cf6/arm")
-    armar_srv = rospy.ServiceProxy("/cf6/arm", SetBool)
+    rospy.wait_for_service("/cf1/arm")
+    armar_srv = rospy.ServiceProxy("/cf1/arm", SetBool)
 
-    resp = armar_srv(True)  # equivale a: rosservice call /cf6/arm "data: true"
+    resp = armar_srv(True)  # equivale a: rosservice call /cf1/arm "data: true"
     print("Armado:", resp.success, resp.message)
 
     
@@ -288,21 +299,24 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
                 t = time.perf_counter() - t_exp
                 tempo.append(t)
                 t_run = time.perf_counter()
-                X_ant = X
-                X_dot_ant = X_dot   
-                X_2dot_ant = X_2dot  
                 
+                X_ant = X.copy()
+                X_dot_ant = X_dot.copy()
+                X_2dot_ant = X_2dot.copy()
+
                 p = pose["pose"].pose
 
                 X = np.array([p.position.x, p.position.y, p.position.z])
 
-                # Orientação: ATENÇÃO! No SciPy o quatérnio vai na ordem [x, y, z, w] (diferente do MATLAB)
                 q = p.orientation
                 rot = Rotation.from_quat([q.x, q.y, q.z, q.w])
 
                 psi, theta, phi = rot.as_euler("zyx")  # equivalente ao quat2eul (radianos)
 
                 X_dot = alfa * ((X - X_ant) / dt) + (1 - alfa) * X_dot_ant
+
+                X_2dot = alfa * ((X_dot - X_dot_ant) / dt) + (1 - alfa) * X_2dot_ant
+
 
                 pygame.event.pump()  # obrigatório para atualizar as leituras do controle
                 Analog = [J.get_axis(i) for i in range(J.get_numaxes())]       # [-1.0, 1.0]
@@ -312,13 +326,13 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
 
                 # ---------------- PLANEJADOR DE MOVIMENTO ----------------
                 if t < takeoff_time:
-                    Xd, Xd_dot, Xd_2dot, t_end_takeoff = takeoff(t, X_inicial)
-                    if X[2] > 0.15:
+                    Xd, Xd_dot, Xd_2dot, psid, t_end_takeoff = takeoff(t, X_inicial)
+                    if t > 5:
                         a_max = adapt_amax(a_max, T_run, K_amax, X, Xd)
                 elif t >= land_time or pousar == True:
                     if X_land is None:
                         X_land = X.copy() 
-                    Xd, Xd_dot, Xd_2dot, t_land = land(T_run, t_land, X, X_land)
+                    Xd, Xd_dot, Xd_2dot, psid, t_land = land(T_run, t_land, X, X_land)
                 else:
                     Xd, Xd_dot, Xd_2dot, fase, T_fim, wp, t_wp = planejador(t, X, T, T_fim, T_run, t_end_takeoff, fase, wp, t_wp, trajetoria)
 
@@ -338,11 +352,18 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
                     X_2dot_ref = np.clip(X_2dot_ref, -2.0, 2.0)
                 
                 if controle == "icuas":
-                    Kw = np.array([[0, -r_ref, q_ref], [r_ref, 0, -p_ref], [-q_ref, p_ref, 0]])
-                    R = Ro @ expm(Kw*T_run)
-                    R = rotacao_zyx(psi,theta,phi)
-                    Ro = R 
+                    # Kw = np.array([[0, -r_ref, q_ref], [r_ref, 0, -p_ref], [-q_ref, p_ref, 0]])
+                    # R = Ro @ expm(Kw*T_run)
+                    # Ro = R 
 
+                    cpsi, spsi = np.cos(psi), np.sin(psi)
+                    cphi, sphi = np.cos(phi), np.sin(phi)
+                    ctheta, stheta = np.cos(theta), np.sin(theta)
+
+                    R = np.array([[cpsi*ctheta, cpsi*stheta*sphi - spsi*cphi, cpsi*stheta*cphi + spsi*sphi],
+                                [spsi*ctheta, spsi*stheta*sphi + cpsi*cphi, spsi*stheta*cphi - cpsi*sphi],
+                                [-stheta, ctheta*sphi, ctheta*cphi]])
+                    
                     thrust_ref = (X_2dot_ref[2] + 9.81) / (max(np.cos(phi) * np.cos(theta),0.5))
 
                     A_inv = np.linalg.pinv(np.array([[-R[0,1], R[0,0]], [-R[1,1], R[1,0]]]))
@@ -393,20 +414,30 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
                     
                 
                 # SEGURANÇA
-                if abs(Analog[1]) > 0.1 or abs(Analog[0]) > 0.1 or abs(Analog[3]) > 0.1 or abs(Analog[4]) > 0.1:
-                    p_ref = 0.1*Analog[3]
-                    q_ref = -0.1*Analog[4]
+                if abs(Analog[0]) > 0.1 or abs(Analog[3]) > 0.1 or abs(Analog[4]) > 0.1:
+                    p_ref = 0.5*Analog[3]
+                    q_ref = -0.5*Analog[4]
                     r_ref = -0.5*Analog[0]
-                    X_2dot_ref[2] = -0.5*Analog[1]
+                
+                if abs(Analog[1]) > 0.1:
+                    X_2dot_ref[2] = 0.5*Analog[1]
                 
                 if Digital[0] == 1:
                     pousar = True
                     print("Pouso solicitado pelo Joystick")
                 
+                if Digital[1] == 1:
+                    for _ in range(10):
+                        pub.publish(Twist())
+                        time.sleep(0.02)
+                        print("Motores desligados pelo Joystick")
+                    break
+                
                 if np.sum(np.abs(X - X_ant)) == 0:
                     if (time.perf_counter() - t_corpo) > 0.5:
                         pousar = True
                         print("Corpo perdio por 500ms")
+
                 else:
                     t_corpo = time.perf_counter()
                 
@@ -414,8 +445,9 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
                     pousar = True
                     print("Bateu na parede virtual")
 
-                thrust_ref = (X_2dot_ref[2] + 9.81) / (max(np.cos(phi) * np.cos(theta),0.5))
+                # thrust_ref = (X_2dot_ref[2] + 9.81) / (max(np.cos(phi) * np.cos(theta),0.5))
                 
+                # thrust_ref = min(max(thrust_ref,0), 18)
 
                 if t_land >= 3.0:
                     p_ref, q_ref, r_ref, thrust_ref = 0.0, 0.0, 0.0, 0.0
@@ -423,9 +455,12 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
                 thrust_pwm = thrust_ref * (pwm_max / a_max)
 
                 thrust_pwm = min(max(thrust_pwm, 0), 60000)
+
                 
                 u = np.array([thrust_ref, p_ref, q_ref, r_ref])
                 u_drone = np.array([thrust_pwm, np.rad2deg(p_ref), np.rad2deg(q_ref), np.rad2deg(r_ref)])  
+
+                thrust_exec = (X_2dot[2] + 9.81)/(np.cos(theta)*np.cos(phi))
                 
                 
                 # ---------------- SIMULAÇÃO ----------------
@@ -458,14 +493,21 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
                 pu.append(u.copy())
                 pu_drone.append(u_drone.copy())
                 paccr.append(X_2dot.copy())
+                pamax.append(a_max)
+                pthrust.append(thrust_exec)
 
                 if t_land >= 8.0:
-                        break 
+                    break 
                 
-                msg.linear.z  = float(u_drone[0])  # empuxo em PWM (0 a 60000)
-                msg.angular.x = float(u_drone[1])  # p_ref
-                msg.angular.y = float(u_drone[2])  # q_ref
-                msg.angular.z = float(u_drone[3])  # r_ref
+                if t < idle_time:
+                    thrust_pwm, p_ref, q_ref, r_ref = 0.0, 0.0, 0.0, 0.0
+                
+                print(np.round(np.array([thrust_pwm, p_ref, q_ref, r_ref]), 2))
+                
+                msg.linear.z  = float(thrust_pwm)
+                msg.angular.x = float(p_ref)
+                msg.angular.y = float(q_ref)
+                msg.angular.z = float(r_ref) 
 
                 pub.publish(msg)
                 # ---------------- Animação ----------------
@@ -498,8 +540,12 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
             
             else:
                 time.sleep(0.0005) 
+
+    except KeyboardInterrupt:
+            print("\nInterrompido pelo usuário (Ctrl+C).")
     finally:
-        while flying["is_flying"]:
+        t_desliga = time.perf_counter()
+        while flying["is_flying"] and (time.perf_counter() - t_desliga) < 5.0:
             pub.publish(Twist())
             time.sleep(0.02)
 
@@ -507,8 +553,13 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
             pub.publish(Twist())
             time.sleep(0.02)
 
-        rospy.signal_shutdown("Fim do experimento")
+        try:
+            armar_srv(False)
+        except rospy.ServiceException:
+            pass
 
+        rospy.signal_shutdown("Fim do experimento")
+    
 
     if animar:
                 plt.ioff()
@@ -521,6 +572,8 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
     pu=np.column_stack(pu), pu_drone=np.column_stack(pu_drone),
     pibks=np.zeros((4, len(tempo))), patt=np.column_stack(patt),
     ppsid=np.asarray(ppsid), ppsir=np.asarray(ppsir),
+    pamax=np.asarray(pamax),
+    pthrust=np.asarray(pthrust),
     a_max=a_max, pwm_max=pwm_max, rate_max=rate_max,
 )
         
@@ -537,6 +590,8 @@ def plotar(r):
     pu = r["pu"]
     pu_drone = r.get("pu_drone")
     patt = r.get("patt")
+    pamax = r.get("pamax")
+    pthrust = r.get("pthrust")
     a_max = r.get("a_max", 20.0)
     pwm_max = r.get("pwm_max", 60000)
     rate_max = r.get("rate_max", np.deg2rad(300.0))
@@ -663,6 +718,31 @@ def plotar(r):
 
     axs[0].set_title("Esforço de Controle vs. Tempo")
     axs[-1].set_xlabel("Tempo (s)")
+
+    # 8. Adaptação de a_max vs. Tempo
+    if pamax is not None and len(pamax) > 0:
+        fig, ax = plt.subplots(1, 1, num="a_max vs. Tempo", figsize=(9, 3.8))
+        ax.plot(tempo, pamax, "b", lw=1.5, label=f"a_max (final = {pamax[-1]:.2f} m/s²)")
+        ax.set_title("Adaptação de a_max vs. Tempo")
+        ax.set_xlabel("Tempo (s)")
+        ax.set_ylabel("a_max (m/s²)")
+        ax.legend(loc="upper right")
+        ax.grid(True)
+
+    # 9. Empuxo Enviado (thrust_ref) vs. Realizado (thrust_exec)
+    if pthrust is not None and len(pthrust) > 0:
+        fig, axs = plt.subplots(2, 1, num="Empuxo Enviado vs. Realizado", sharex=True, figsize=(9, 5.5))
+        axs[0].plot(tempo, pthrust, "r", lw=1.2, label="Realizado (thrust_exec)")
+        axs[0].plot(tempo, pu[0], "b--", lw=1.2, label="Enviado (thrust_ref)")
+        axs[0].set_title("Empuxo Enviado vs. Realizado")
+        axs[0].set_ylabel("Empuxo (m/s²)")
+        axs[0].legend(loc="upper right")
+        axs[0].grid(True)
+
+        axs[1].plot(tempo, pu[0] - pthrust, "k", lw=1.2)
+        axs[1].set_ylabel("Erro (ref - exec) (m/s²)")
+        axs[1].set_xlabel("Tempo (s)")
+        axs[1].grid(True)
 
     for num in plt.get_fignums():
         plt.figure(num).tight_layout()
