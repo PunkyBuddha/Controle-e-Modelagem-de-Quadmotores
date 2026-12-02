@@ -420,7 +420,7 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
                     r_ref = -0.5*Analog[0]
                 
                 if abs(Analog[1]) > 0.1:
-                    X_2dot_ref[2] = 0.5*Analog[1]
+                    X_2dot_ref[2] = Analog[1]
                 
                 if Digital[0] == 1:
                     pousar = True
@@ -464,27 +464,26 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
                 
                 
                 # ---------------- SIMULAÇÃO ----------------
-                # if controle == "icuas":
-                #     phi = np.arctan2(R[2,1], R[2,2])
-                #     theta = -np.arcsin(R[2,0])
-                #     psi = np.arctan2(R[1,0], R[0,0])
-                #     X_2dot = thrust_ref * (R @ np.array([0.0, 0.0, 1.0])) - np.array([0.0, 0.0, 9.81])
-                
-                # if controle == "linear":
-                #     phi = phi + p_ref * T_run
-                #     theta = theta + q_ref * T_run
-                #     psi = psi + r_ref * T_run
-                #     X_2dot[:2] = R[:2, :2] @ (thrust_ref * np.array([theta, -phi]))
-                #     X_2dot[2] = thrust_ref * np.cos(phi) * np.cos(theta) - 9.81
+                if animar:
+                    if controle == "icuas":
+                        phi = np.arctan2(R[2,1], R[2,2])
+                        theta = -np.arcsin(R[2,0])
+                        psi = np.arctan2(R[1,0], R[0,0])
+                        X_2dot = thrust_ref * (R @ np.array([0.0, 0.0, 1.0])) - np.array([0.0, 0.0, 9.81])
+                    
+                    if controle == "linear":
+                        phi = phi + p_ref * T_run
+                        theta = theta + q_ref * T_run
+                        psi = psi + r_ref * T_run
+                        X_2dot[:2] = R[:2, :2] @ (thrust_ref * np.array([theta, -phi]))
+                        X_2dot[2] = thrust_ref * np.cos(phi) * np.cos(theta) - 9.81
 
-                
+                    X_dot = X_dot + X_2dot * T_run
+                    X = X + X_dot * T_run
 
-                # X_dot = X_dot + X_2dot * T_run
-                # X = X + X_dot * T_run
-
-                # if X[2] <= 0.0 and X_dot[2] < 0.0:
-                #     X[2] = 0.0
-                #     X_dot[:] = 0.0  # apoia no chão e zera a velocidade
+                if X[2] <= 0.0 and X_dot[2] < 0.0:
+                    X[2] = 0.0
+                    X_dot[:] = 0.0  # apoia no chão e zera a velocidade
 
                 pr.append(X.copy())
                 pvelr.append(X_dot.copy())
@@ -501,15 +500,18 @@ def simular(trajetoria="lemniscata", controle="icuas", animar=True, escala_atitu
                 
                 if t < idle_time:
                     thrust_pwm, p_ref, q_ref, r_ref = 0.0, 0.0, 0.0, 0.0
-                
-                print(np.round(np.array([thrust_pwm, p_ref, q_ref, r_ref]), 2))
-                
-                msg.linear.z  = float(thrust_pwm)
-                msg.angular.x = float(p_ref)
-                msg.angular.y = float(q_ref)
-                msg.angular.z = float(r_ref) 
 
-                pub.publish(msg)
+                if not animar:
+                
+                    print(np.round(np.array([thrust_pwm, p_ref, q_ref, r_ref]), 2))
+                    
+                    msg.linear.z  = float(thrust_pwm)
+                    msg.angular.x = float(p_ref)
+                    msg.angular.y = float(q_ref)
+                    msg.angular.z = float(r_ref) 
+
+                    pub.publish(msg)
+
                 # ---------------- Animação ----------------
                 T_draw += T_run
                 if animar and T_draw > 0.25:
