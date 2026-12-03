@@ -57,19 +57,38 @@ def rotacao_zyx(phi, theta, psi):
 
 
 def desenhar_quadrimotor(ax, X, R, l=0.22):
-    """Desenha os braços e o eixo vertical do quadrimotor na cena 3D."""
-    d1 = l * R[:, 0]
-    d2 = l * R[:, 1]
-    e3 = 0.12 * R[:, 2]
+    """Desenha os 4 braços em configuração X, rotores e eixos do corpo."""
+    # Pontas dos braços em X no referencial do corpo:
+    # M4 frente-esq (+45°), M1 frente-dir (-45°), M3 trás-esq (+135°), M2 trás-dir (-135°)
+    ang = np.deg2rad([45.0, -45.0, 135.0, -135.0])
+    pontas = [X + R @ np.array([l * np.cos(a), l * np.sin(a), 0.0]) for a in ang]
 
-    p1 = X + d1
-    p2 = X - d1
-    p3 = X + d2
-    p4 = X - d2
+    # Dois braços cruzando no centro (frente-esq <-> trás-dir, frente-dir <-> trás-esq)
+    for i, j in [(0, 3), (1, 2)]:
+        ax.plot(
+            [pontas[i][0], pontas[j][0]],
+            [pontas[i][1], pontas[j][1]],
+            [pontas[i][2], pontas[j][2]],
+            "k-",
+            lw=2.0,
+        )
 
-    ax.plot([p1[0], p2[0]], [p1[1], p2[1]], [p1[2], p2[2]], "k-", lw=2.2)
-    ax.plot([p3[0], p4[0]], [p3[1], p4[1]], [p3[2], p4[2]], "r-", lw=2.2)
-    ax.plot([X[0], X[0] + e3[0]], [X[1], X[1] + e3[1]], [X[2], X[2] + e3[2]], "b-", lw=1.5)
+    # Rotores: vermelhos na frente, azuis atrás
+    for i, cor in [(0, "r"), (1, "r"), (2, "b"), (3, "b")]:
+        ax.plot(
+            [pontas[i][0]],
+            [pontas[i][1]],
+            [pontas[i][2]],
+            marker="o",
+            color=cor,
+            markersize=5,
+        )
+
+    # Eixo frontal (+x_b) e eixo de empuxo (+z_b) para evidenciar atitude
+    frente = X + R @ np.array([l * 1.15, 0.0, 0.0])
+    empuxo = X + R @ np.array([0.0, 0.0, l * 0.9])
+    ax.plot([X[0], frente[0]], [X[1], frente[1]], [X[2], frente[2]], "r-", lw=1.5)
+    ax.plot([X[0], empuxo[0]], [X[1], empuxo[1]], [X[2], empuxo[2]], "m-", lw=1.5)
 
 
 # =============================================================================
@@ -101,8 +120,16 @@ def land(dt, t_land, X, X_land):
         t_land += dt
     return Xd, Xd_dot, Xd_2dot, psid, t_land
 
+def freqmax(tilt_max):
+    if tilt_max <= 0 or tilt_max >= 70:
+        raise ValueError("O valor de inclinação desejado não corresponde ao limite permitido."
+                         "Por favor selecione um valor entre 5.0 e 60.0")
+    tilt_max = np.deg2rad(tilt_max)
+    omega = np.sqrt((9.81*np.tan(tilt_max))/4.1)
+    return float((2*np.pi)/omega), float(((2*np.pi)/omega)+15)
 
 def planejador(t, X, T, T_fim, dt, t_end_takeoff, fase, wp, t_wp, tipo="lemniscata"):
+
     if tipo == "hover":
         Xd = np.array([0.0, 0.0, 1.0])
         Xd_dot = np.zeros(3)
@@ -141,7 +168,7 @@ def planejador(t, X, T, T_fim, dt, t_end_takeoff, fase, wp, t_wp, tipo="lemnisca
             fase = fase + w * dt
         Xd = np.array([np.sin(fase), np.cos(fase), 1.0 + 0.25*np.sin(2*fase)])
         Xd_dot = np.array([np.cos(fase)*w, -np.sin(fase)*w, 0.25*np.cos(2*fase)*2*w])
-        Xd_2dot = np.array([-np.sin(fase)*w^2, -np.cos(fase)*w^2, -0.25*np.sin(2*fase)*4*w^2])
+        Xd_2dot = np.array([-np.sin(fase)*w**2, -np.cos(fase)*w**2, -0.25*np.sin(2*fase)*4*w**2])
 
     else:  # lemniscata
         if T > 6.5:
@@ -181,6 +208,7 @@ def calcular_controle(
     K_psi,
     pwm_max,
     rate_max,
+    r_ref
 ):
     """Calcula empuxo específico (m/s²) e taxas angulares (rad/s) de referência."""
     X_2dot_ref = Xd_2dot + Kd @ (Xd_dot - X_dot) + Kp @ (Xd - X)
@@ -238,7 +266,7 @@ def calcular_controle(
         psi_til = psi_til - np.sign(psi_til) * 2 * np.pi
 
     psi_dot_ref = psid[1] + K_psi * psi_til       # Vel. de referência em psi
-    psi_dot_ref = sat(psi_dot_ref, rate_max)       # Limitador em psi (rad/s)
+    psi_dot_ref = sat(psi_dot_ref, -rate_max, rate_max)      # Limitador em psi (rad/s)
 
     r_ref = -np.sin(phi)*theta_dot + np.cos(phi)*np.cos(theta)*psi_dot_ref
     
@@ -326,12 +354,12 @@ def _iniciar_voo_real(cf):
     }
 
 
-def _publicar_cmd(ctx, thrust_pwm, p_deg, q_deg, r_deg):
+def _publicar_cmd(ctx, thrust_pwm, p_cmd, q_cmd, r_cmd):
     msg = ctx["Twist"]()
     msg.linear.z = float(thrust_pwm)
-    msg.angular.x = float(p_deg)
-    msg.angular.y = float(q_deg)
-    msg.angular.z = float(r_deg)
+    msg.angular.x = float(p_cmd)
+    msg.angular.y = float(q_cmd)
+    msg.angular.z = float(r_cmd)
     ctx["pub"].publish(msg)
 
 
@@ -368,6 +396,7 @@ def simular(
     a_max_inicial=None,
     duracao=None,
     cf="cf1",
+    tilt_max=5.0,
 ):
     """Executa simulação offline (animar=True) ou voo real via ROS (--sem-animacao)."""
     voo_real = not animar
@@ -398,13 +427,13 @@ def simular(
     alfa = 0.5
 
     # Parâmetros da trajetória e atuadores
-    T = 5.55
-    T_fim = T + 10.0
+    T, T_fim = freqmax(tilt_max)
     fase = 0.0
     psi_max = np.deg2rad(100.0)
     a_max = 20.0 if a_max_inicial is None else float(a_max_inicial)
     pwm_max = 60000
     rate_max = np.deg2rad(300.0)
+    r_ref = 0.0
 
     # Ganhos
     Kd = np.diag([2.5, 3.0, 2.5])
@@ -521,17 +550,8 @@ def simular(
                 Xd, Xd_dot, Xd_2dot, psid, t_land = land(T_run, t_land, X, X_land)
             else:
                 Xd, Xd_dot, Xd_2dot, fase, T_fim, wp, t_wp = planejador(
-                    t - idle_time,
-                    X,
-                    T,
-                    T_fim,
-                    T_run,
-                    t_end_takeoff,
-                    fase,
-                    wp,
-                    t_wp,
-                    trajetoria,
-                )
+                    t, X, T, T_fim, T_run, t_end_takeoff, fase, wp, t_wp, trajetoria
+                    )
 
             # Orientação desejada tangente à velocidade (quando há movimento horizontal)
             if np.hypot(Xd_dot[0], Xd_dot[1]) > 1e-3:
@@ -566,6 +586,7 @@ def simular(
                     K_psi,
                     pwm_max,
                     rate_max,
+                    r_ref
                 )
 
             # Saturação para o formato do Crazyflie (PWM + °/s)
@@ -654,6 +675,7 @@ def simular(
                     escala_atitude * phi, escala_atitude * theta, psi
                 )
                 desenhar_quadrimotor(ax, X, R_vis, l_braco)
+                ax.plot([Xd[0]], [Xd[1]], [Xd[2]], "b*")
                 ax.set_xlim(-2.0, 2.0)
                 ax.set_ylim(-2.0, 2.0)
                 ax.set_zlim(0.0, 2.0)
@@ -661,7 +683,11 @@ def simular(
                 ax.set_xlabel("x (m)")
                 ax.set_ylabel("y (m)")
                 ax.set_zlabel("z (m)")
-                ax.set_title(f"Simulação ({controle} / {trajetoria})  t = {t:.1f} s")
+                ax.set_title(
+                    f"t = {t:4.1f} s | roll = {np.rad2deg(phi):+5.1f}°  "
+                    f"pitch = {np.rad2deg(theta):+5.1f}°  "
+                    f"yaw = {np.rad2deg(psi):+6.1f}°"
+                )
                 plt.pause(0.001)
 
             if t_land >= 2.0:
@@ -925,6 +951,11 @@ if __name__ == "__main__":
         default="cf1",
         help="Namespace do Crazyflie no ROS/OptiTrack em modo de voo real (padrão: cf1)",
     )
+    parser.add_argument(
+        "--tilt-max", 
+        type=float, 
+        default=5.0,
+        help="Inclinação máxima do drone desejada (Para calculo de X_2dot)")
     args = parser.parse_args()
 
     try:
@@ -936,6 +967,7 @@ if __name__ == "__main__":
             a_max_inicial=args.a_max,
             duracao=args.duracao,
             cf=args.cf,
+            tilt_max=args.tilt_max,
         )
     except RuntimeError as erro:
         print(f"Erro: {erro}", file=sys.stderr)

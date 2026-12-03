@@ -76,7 +76,7 @@ Execute o voo real usando `--sem-animacao` dentro do container ROS Noetic:
 Para selecionar outro namespace de Crazyflie (padrão `cf1`) ou outra trajetória:
 
 ```bash
-./docker_noetic.sh python3 crazyflie_controle.py --sem-animacao --cf cf2 --trajetoria posicionamento
+./docker_noetic.sh python3 crazyflie_controle.py --sem-animacao --cf cf2 --trajetoria hover
 ```
 
 Tópicos e serviços utilizados no modo real (`--cf <cf>`):
@@ -90,10 +90,11 @@ Tópicos e serviços utilizados no modo real (`--cf <cf>`):
 
 | Flag | Valores | Padrão | Descrição |
 | --- | --- | --- | --- |
-| `--trajetoria` | `lemniscata`, `waypoints`, `posicionamento` | `lemniscata` | Trajetória de referência |
+| `--trajetoria` | `lemniscata`, `waypoints`, `hover`, `pringles` | `lemniscata` | Trajetória de referência |
 | `--controle` | `icuas`, `linear` | `icuas` | Lei de controle |
 | `--sem-animacao` | flag | desativado | Troca de simulação offline para voo real via ROS |
 | `--duracao` | float (s) | `60.0` (sim) / `900.0` (real) | Tempo máximo de execução |
 | `--escala-atitude` | float | `1.0` | Ampliação visual de pitch/roll na animação 3D |
 | `--a-max` | float (m/s²) | adaptativo (`20.0`) | Aceleração correspondente a 60k PWM |
+| `--tilt-max` | float (°) | `5.0` | Inclinação máxima desejada (entre 5° e 60°) usada no cálculo de frequência/aceleração da trajetória |
 | `--cf` | string | `cf1` | Namespace do drone no ROS/OptiTrack (modo real) |
