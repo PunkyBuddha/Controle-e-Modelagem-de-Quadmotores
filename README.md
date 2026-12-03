@@ -11,6 +11,7 @@ Este repositório reúne o controlador unificado [`crazyflie_controle.py`](crazy
   - **Com `--sem-animacao`**: troca para **voo real via ROS Noetic**, conectando aos tópicos `/natnet_ros/<cf>/pose`, `/<cf>/crazyflieIsFlying`, `/<cf>/cmd_vel`, ao serviço `/<cf>/arm` e ao joystick (quando conectado).
 - **`Dockerfile` / `docker_noetic.sh`**: Ambiente containerizado com ROS Noetic (`std_msgs`, `geometry_msgs`) e bibliotecas Python configuradas para o voo real.
 - **`requirements.txt`**: Dependências Python para rodar a simulação offline fora do Docker.
+- **`logs/`**: Pasta destino padrão para salvar os arquivos de telemetria (`--salvar`).
 
 ---
 
@@ -43,6 +44,10 @@ Exemplos úteis:
 ```bash
 # Controlador linear em trajetória por waypoints por 45 segundos
 python3 crazyflie_controle.py --controle linear --trajetoria waypoints --duracao 45
+
+# Salvar todos os dados plotados em CSV automático (logs/) e reexibir depois
+python3 crazyflie_controle.py --salvar
+python3 crazyflie_controle.py --carregar logs/sim_lemniscata_icuas_20261203_142515.csv
 
 # Simulação em ambiente headless (sem abrir janela gráfica durante testes)
 MPLBACKEND=Agg python3 crazyflie_controle.py --duracao 20
@@ -98,3 +103,19 @@ Tópicos e serviços utilizados no modo real (`--cf <cf>`):
 | `--a-max` | float (m/s²) | adaptativo (`20.0`) | Aceleração correspondente a 60k PWM |
 | `--tilt-max` | float (°) | `5.0` | Inclinação máxima desejada (entre 5° e 60°) usada no cálculo de frequência/aceleração da trajetória |
 | `--cf` | string | `cf1` | Namespace do drone no ROS/OptiTrack (modo real) |
+| `--salvar` | caminho opcional | desativado | Salva os 34 sinais plotados em `.csv` ou `.npz` (sem argumento, grava em `logs/`) |
+| `--carregar` | caminho | desativado | Carrega um `.csv` ou `.npz` salvo anteriormente e exibe os 9 gráficos sem simular |
+
+---
+
+## Controle via Joystick (Simulação e Voo Real)
+
+Quando um controle (ex.: Xbox) está conectado via USB/Bluetooth, ele atua automaticamente nos dois modos (com fallback seguro se nenhum controle for detectado):
+
+- **Botão `A` (`digital[0]`)**: solicita pouso (desativa modo manual).
+- **Botão `B` (`digital[1]`)**: corte imediato de emergência.
+- **Botão `X` (`digital[2]`)**: centraliza em `hover` (reativa modo automático).
+- **Botão `Y` (`digital[3]`)**: alterna (**toggle**) entre modo **AUTO** e modo **MANUAL** (desativa o controlador automático e deixa apenas o joystick).
+- **Analógico direito (`analog[3]`, `analog[4]`)**: roll (`p_ref`) e pitch (`q_ref`).
+- **Analógico esquerdo vertical (`analog[1]`)**: aceleração vertical / empuxo (`thrust_ref`).
+- **Gatilhos `LT` / `RT` (`analog[2]`, `analog[5]`)**: guinada (`r_ref`).

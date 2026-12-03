@@ -12,6 +12,8 @@ crazyflie_indi_simulation
 *.o
 *.out
 resultados_cpp.csv
+logs/*
+!logs/.gitkeep
 
 # Arquivos locais mantidos apenas para consulta
 *.m

@@ -12,6 +12,8 @@ Modo --sem-animacao (animar=False):
 """
 
 import argparse
+import csv
+from datetime import datetime
 import os
 import sys
 import time
@@ -121,7 +123,7 @@ def land(dt, t_land, X, X_land):
     return Xd, Xd_dot, Xd_2dot, psid, t_land
 
 def freqmax(tilt_max):
-    if tilt_max <= 0 or tilt_max >= 70:
+    if tilt_max < 5 or tilt_max > 60:
         raise ValueError("O valor de inclinação desejado não corresponde ao limite permitido."
                          "Por favor selecione um valor entre 5.0 e 60.0")
     tilt_max = np.deg2rad(tilt_max)
@@ -276,10 +278,55 @@ def calcular_controle(
 
 
 # =============================================================================
-# MODO REAL (ROS + OPTITRACK + JOYSTICK)
+# JOYSTICK (COMPARTILHADO ENTRE SIMULAÇÃO E VOO REAL)
+# =============================================================================
+def _iniciar_joystick():
+    """Inicializa pygame e o primeiro joystick disponível (opcional)."""
+    try:
+        import pygame
+    except ImportError:
+        print("[JOYSTICK] Aviso: 'pygame' não instalado; joystick desabilitado.")
+        return None, None
+
+    try:
+        pygame.init()
+        pygame.joystick.init()
+        if pygame.joystick.get_count() > 0:
+            joystick = pygame.joystick.Joystick(0)
+            joystick.init()
+            print(f"[JOYSTICK] Detectado: {joystick.get_name()}")
+            return pygame, joystick
+        print("[JOYSTICK] Nenhum joystick detectado; controle manual/botões desabilitados.")
+        return pygame, None
+    except Exception as exc:
+        print(f"[JOYSTICK] Aviso ao inicializar joystick: {exc}")
+        return None, None
+
+
+def _ler_joystick(pygame_mod, joystick):
+    """Lê eixos analógicos e botões digitais do joystick."""
+    if pygame_mod is None or joystick is None:
+        return [], []
+    pygame_mod.event.pump()
+    analog = [joystick.get_axis(i) for i in range(joystick.get_numaxes())]
+    digital = [joystick.get_button(i) for i in range(joystick.get_numbuttons())]
+    return analog, digital
+
+
+def _finalizar_joystick(pygame_mod):
+    """Encerra o subsistema pygame com segurança."""
+    if pygame_mod is not None:
+        try:
+            pygame_mod.quit()
+        except Exception:
+            pass
+
+
+# =============================================================================
+# MODO REAL (ROS + OPTITRACK)
 # =============================================================================
 def _iniciar_voo_real(cf):
-    """Inicializa ROS Noetic, tópicos/serviços do Crazyflie e joystick opcional."""
+    """Inicializa ROS Noetic e tópicos/serviços do Crazyflie."""
     try:
         import rospy
         from geometry_msgs.msg import PoseStamped, Twist
@@ -291,11 +338,6 @@ def _iniciar_voo_real(cf):
             "disponível neste Python. Execute dentro do container Docker ('./docker_noetic.sh') "
             "ou rode sem '--sem-animacao' para simulação offline."
         ) from exc
-
-    try:
-        import pygame
-    except ImportError:
-        pygame = None
 
     if not rospy.core.is_initialized():
         rospy.init_node("crazyflie_controle", anonymous=True, disable_signals=True)
@@ -315,21 +357,6 @@ def _iniciar_voo_real(cf):
     pub = rospy.Publisher(f"/{cf}/cmd_vel", Twist, queue_size=1)
     rospy.sleep(0.5)
 
-    joystick = None
-    if pygame is not None:
-        try:
-            pygame.init()
-            pygame.joystick.init()
-            if pygame.joystick.get_count() > 0:
-                joystick = pygame.joystick.Joystick(0)
-                joystick.init()
-                print(f"[ROS] Joystick detectado: {joystick.get_name()}")
-            else:
-                print("[ROS] Aviso: nenhum joystick detectado; botões físicos desabilitados.")
-        except Exception as exc:
-            print(f"[ROS] Aviso ao inicializar joystick: {exc}")
-            joystick = None
-
     print(f"[ROS] Aguardando primeira pose em /natnet_ros/{cf}/pose ...")
     while pose["pose"] is None and not rospy.is_shutdown():
         time.sleep(0.02)
@@ -345,8 +372,6 @@ def _iniciar_voo_real(cf):
     return {
         "rospy": rospy,
         "Twist": Twist,
-        "pygame": pygame,
-        "joystick": joystick,
         "flying": flying,
         "pose": pose,
         "pub": pub,
@@ -378,11 +403,6 @@ def _finalizar_voo_real(ctx, cf):
         print(f"[ROS] /{cf}/arm -> Desarmado:", resp.success, resp.message)
     except Exception as exc:
         print(f"[ROS] Falha ao desarmar /{cf}/arm: {exc}")
-    if ctx["pygame"] is not None:
-        try:
-            ctx["pygame"].quit()
-        except Exception:
-            pass
 
 
 # =============================================================================
@@ -471,6 +491,9 @@ def simular(
         ax = fig.add_subplot(111, projection="3d")
     l_braco = 0.22
 
+    pygame_mod, joystick = _iniciar_joystick()
+    pouso_anunciado = False
+
     t_exp = time.perf_counter()
     t_run = t_exp
     t_sim = 0.0
@@ -510,22 +533,9 @@ def simular(
                 X_dot = alfa * ((X - X_ant) / dt) + (1.0 - alfa) * X_dot_ant
                 X_2dot = alfa * ((X_dot - X_dot_ant) / dt) + (1.0 - alfa) * X_2dot_ant
 
-                # Leitura opcional do joystick (botão 0 = pouso, botão 1 = corte emergência)
-                if ctx_ros["joystick"] is not None:
-                    ctx_ros["pygame"].event.pump()
-                    btns = [
-                        ctx_ros["joystick"].get_button(i)
-                        for i in range(ctx_ros["joystick"].get_numbuttons())
-                    ]
-                    if len(btns) > 1 and btns[1]:
-                        print("[JOYSTICK] Corte de emergência acionado!")
-                        break
-                    if len(btns) > 0 and btns[0]:
-                        pousar = True
-
                 # Segurança espacial (cerca virtual)
-                if abs(X[0]) > 2.5 or abs(X[1]) > 2.5 or X[2] > 2.2:
-                    print("[SEGURANÇA] Limite de espaço violado; acionando pouso.")
+                if abs(X[0]) > 2.0 or abs(X[1]) > 1.5 or X[2] > 1.8:
+                    print("[SEGURANÇA] Limite de parede virtual violado; acionando pouso.")
                     pousar = True
             else:
                 dt = T_run
@@ -533,6 +543,20 @@ def simular(
                 t = t_sim
                 if t > T_exp:
                     break
+
+            # Leitura compartilhada do joystick (botão 0 = pouso, botão 1 = corte emergência)
+            analog, digital = _ler_joystick(pygame_mod, joystick)
+            if len(digital) > 1 and digital[1]:
+                print("[JOYSTICK] Corte de emergência acionado!")
+                break
+            if len(digital) > 0 and digital[2]:
+                trajetoria = "hover"
+                print("[JOYSTICK] Centralizando...")
+            if len(digital) > 0 and digital[0]:
+                pousar = True
+                if not pouso_anunciado:
+                    print("[JOYSTICK] Pouso solicitado pelo joystick.")
+                    pouso_anunciado = True
 
             # ---------------- PLANEJADOR DE MOVIMENTO ----------------
             if t < idle_time:
@@ -588,6 +612,26 @@ def simular(
                     rate_max,
                     r_ref
                 )
+
+                # Override manual pelos analógicos do joystick (deadzone 0.1)
+                if len(analog) >= 5 and (
+                    abs(analog[3]) > 0.1 or abs(analog[4]) > 0.1
+                ):
+                    p_ref = 0.25 * analog[3]
+                    q_ref = -0.25 * analog[4]
+                
+                if len(analog) >= 6:
+                    lt = (analog[2] + 1.0) * 0.5  
+                    rt = (analog[5] + 1.0) * 0.5  
+                    yaw_gatilho = lt - rt         
+                    if abs(yaw_gatilho) > 0.1:
+                        r_ref = yaw_gatilho
+
+                if len(analog) >= 2 and abs(analog[1]) > 0.1:
+                    az_joy = -analog[1]
+                    thrust_ref = float(
+                        (az_joy + 9.81) / max(np.cos(phi) * np.cos(theta), 0.5)
+                    )
 
             # Saturação para o formato do Crazyflie (PWM + °/s)
             thrust_pwm = float(sat(thrust_ref * (pwm_max / a_max), 0.0, pwm_max))
@@ -696,6 +740,7 @@ def simular(
     except KeyboardInterrupt:
         print("\nInterrompido pelo usuário.")
     finally:
+        _finalizar_joystick(pygame_mod)
         if voo_real and ctx_ros is not None:
             _finalizar_voo_real(ctx_ros, cf)
         if fig is not None:
@@ -719,6 +764,171 @@ def simular(
         "a_max": a_max,
         "pwm_max": pwm_max,
         "rate_max": rate_max,
+    }
+
+
+# =============================================================================
+# PERSISTÊNCIA DE DADOS (CSV / NPZ)
+# =============================================================================
+COLUNAS_CSV = [
+    "tempo",
+    "xd", "yd", "zd",
+    "x", "y", "z",
+    "vxd", "vyd", "vzd",
+    "vx", "vy", "vz",
+    "axd", "ayd", "azd",
+    "ax", "ay", "az",
+    "phi", "theta", "psi",
+    "psid", "psir",
+    "thrust_ref", "p_ref", "q_ref", "r_ref",
+    "thrust_pwm", "p_cmd_deg", "q_cmd_deg", "r_cmd_deg",
+    "a_max", "thrust_exec",
+]
+
+
+def salvar_dados(resultados, destino, trajetoria="", controle="", voo_real=False):
+    """Salva todos os dados plotados em CSV (padrão) ou NPZ."""
+    tempo = resultados["tempo"]
+    n = len(tempo)
+    if n == 0:
+        print("[DADOS] Sem amostras registradas para salvar.")
+        return None
+
+    if destino == "auto":
+        modo = "real" if voo_real else "sim"
+        carimbo = datetime.now().strftime("%Y%m%d_%H%M%S")
+        nome_traj = trajetoria or "traj"
+        nome_ctrl = controle or "ctrl"
+        caminho = os.path.join("logs", f"{modo}_{nome_traj}_{nome_ctrl}_{carimbo}.csv")
+    else:
+        caminho = destino
+
+    pasta = os.path.dirname(caminho)
+    if pasta:
+        os.makedirs(pasta, exist_ok=True)
+
+    if caminho.lower().endswith(".npz"):
+        np.savez(
+            caminho,
+            tempo=resultados["tempo"],
+            pd=resultados["pd"],
+            pr=resultados["pr"],
+            pveld=resultados["pveld"],
+            pvelr=resultados["pvelr"],
+            paccd=resultados["paccd"],
+            paccr=resultados["paccr"],
+            pu=resultados["pu"],
+            pu_drone=resultados["pu_drone"],
+            patt=resultados["patt"],
+            ppsid=resultados["ppsid"],
+            ppsir=resultados["ppsir"],
+            pamax=resultados["pamax"],
+            pthrust=resultados["pthrust"],
+            a_max=np.asarray(resultados.get("a_max", 20.0)),
+            pwm_max=np.asarray(resultados.get("pwm_max", 60000)),
+            rate_max=np.asarray(resultados.get("rate_max", np.deg2rad(300.0))),
+        )
+    else:
+        pd = resultados["pd"]
+        pr = resultados["pr"]
+        pveld = resultados["pveld"]
+        pvelr = resultados["pvelr"]
+        paccd = resultados["paccd"]
+        paccr = resultados["paccr"]
+        patt = resultados["patt"]
+        ppsid = resultados["ppsid"]
+        ppsir = resultados["ppsir"]
+        pu = resultados["pu"]
+        pu_drone = resultados["pu_drone"]
+        pamax = resultados["pamax"]
+        pthrust = resultados["pthrust"]
+
+        with open(caminho, "w", newline="", encoding="utf-8") as arq:
+            writer = csv.writer(arq)
+            writer.writerow(COLUNAS_CSV)
+            for i in range(n):
+                writer.writerow(
+                    [
+                        tempo[i],
+                        pd[0, i], pd[1, i], pd[2, i],
+                        pr[0, i], pr[1, i], pr[2, i],
+                        pveld[0, i], pveld[1, i], pveld[2, i],
+                        pvelr[0, i], pvelr[1, i], pvelr[2, i],
+                        paccd[0, i], paccd[1, i], paccd[2, i],
+                        paccr[0, i], paccr[1, i], paccr[2, i],
+                        patt[0, i], patt[1, i], patt[2, i],
+                        ppsid[i], ppsir[i],
+                        pu[0, i], pu[1, i], pu[2, i], pu[3, i],
+                        pu_drone[0, i], pu_drone[1, i], pu_drone[2, i], pu_drone[3, i],
+                        pamax[i], pthrust[i],
+                    ]
+                )
+
+    print(f"[DADOS] Salvas {n} amostras em: {caminho}")
+    return caminho
+
+
+def carregar_dados(caminho):
+    """Recarrega um arquivo .csv ou .npz salvo anteriormente para uso em plotar()."""
+    if not os.path.exists(caminho):
+        raise RuntimeError(f"Arquivo de dados não encontrado: {caminho}")
+
+    if caminho.lower().endswith(".npz"):
+        with np.load(caminho) as d:
+            return {
+                "tempo": np.asarray(d["tempo"]),
+                "pd": np.asarray(d["pd"]),
+                "pr": np.asarray(d["pr"]),
+                "pveld": np.asarray(d["pveld"]),
+                "pvelr": np.asarray(d["pvelr"]),
+                "paccd": np.asarray(d["paccd"]),
+                "paccr": np.asarray(d["paccr"]),
+                "pu": np.asarray(d["pu"]),
+                "pu_drone": np.asarray(d["pu_drone"]),
+                "patt": np.asarray(d["patt"]),
+                "ppsid": np.asarray(d["ppsid"]),
+                "ppsir": np.asarray(d["ppsir"]),
+                "pamax": np.asarray(d["pamax"]),
+                "pthrust": np.asarray(d["pthrust"]),
+                "a_max": float(d["a_max"]) if "a_max" in d else 20.0,
+                "pwm_max": int(d["pwm_max"]) if "pwm_max" in d else 60000,
+                "rate_max": float(d["rate_max"]) if "rate_max" in d else float(np.deg2rad(300.0)),
+            }
+
+    colunas = {nome: [] for nome in COLUNAS_CSV}
+    with open(caminho, "r", newline="", encoding="utf-8") as arq:
+        reader = csv.DictReader(arq)
+        for linha in reader:
+            for nome in COLUNAS_CSV:
+                colunas[nome].append(float(linha[nome]))
+
+    def _arr(nome):
+        return np.asarray(colunas[nome], dtype=float)
+
+    def _mat(*nomes):
+        if not colunas[nomes[0]]:
+            return np.zeros((len(nomes), 0), dtype=float)
+        return np.vstack([_arr(n) for n in nomes])
+
+    pamax = _arr("a_max")
+    return {
+        "tempo": _arr("tempo"),
+        "pd": _mat("xd", "yd", "zd"),
+        "pr": _mat("x", "y", "z"),
+        "pveld": _mat("vxd", "vyd", "vzd"),
+        "pvelr": _mat("vx", "vy", "vz"),
+        "paccd": _mat("axd", "ayd", "azd"),
+        "paccr": _mat("ax", "ay", "az"),
+        "pu": _mat("thrust_ref", "p_ref", "q_ref", "r_ref"),
+        "pu_drone": _mat("thrust_pwm", "p_cmd_deg", "q_cmd_deg", "r_cmd_deg"),
+        "patt": _mat("phi", "theta", "psi"),
+        "ppsid": _arr("psid"),
+        "ppsir": _arr("psir"),
+        "pamax": pamax,
+        "pthrust": _arr("thrust_exec"),
+        "a_max": float(pamax[-1]) if len(pamax) > 0 else 20.0,
+        "pwm_max": 60000,
+        "rate_max": float(np.deg2rad(300.0)),
     }
 
 
@@ -956,19 +1166,44 @@ if __name__ == "__main__":
         type=float, 
         default=5.0,
         help="Inclinação máxima do drone desejada (Para calculo de X_2dot)")
+    parser.add_argument(
+        "--salvar",
+        nargs="?",
+        const="auto",
+        default=None,
+        metavar="CAMINHO",
+        help="Salva todos os dados plotados em CSV (ou NPZ). Sem caminho, salva automaticamente em logs/",
+    )
+    parser.add_argument(
+        "--carregar",
+        default=None,
+        metavar="ARQUIVO",
+        help="Carrega um arquivo .csv ou .npz salvo anteriormente e plota os gráficos sem simular",
+    )
     args = parser.parse_args()
 
     try:
-        resultados = simular(
-            trajetoria=args.trajetoria,
-            controle=args.controle,
-            animar=not args.sem_animacao,
-            escala_atitude=args.escala_atitude,
-            a_max_inicial=args.a_max,
-            duracao=args.duracao,
-            cf=args.cf,
-            tilt_max=args.tilt_max,
-        )
+        if args.carregar is not None:
+            resultados = carregar_dados(args.carregar)
+        else:
+            resultados = simular(
+                trajetoria=args.trajetoria,
+                controle=args.controle,
+                animar=not args.sem_animacao,
+                escala_atitude=args.escala_atitude,
+                a_max_inicial=args.a_max,
+                duracao=args.duracao,
+                cf=args.cf,
+                tilt_max=args.tilt_max,
+            )
+            if args.salvar is not None:
+                salvar_dados(
+                    resultados,
+                    args.salvar,
+                    trajetoria=args.trajetoria,
+                    controle=args.controle,
+                    voo_real=args.sem_animacao,
+                )
     except RuntimeError as erro:
         print(f"Erro: {erro}", file=sys.stderr)
         sys.exit(1)
