@@ -19,4 +19,5 @@ resultados_cpp.csv
 *.mex*
 *.avi
 crazyflie_indi_simulation.cpp
+crazyflie_indi_simulation.py
 plotar_csv.py

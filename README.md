@@ -1,95 +1,99 @@
-# Controle Crazyflie com ROS Noetic e OptiTrack
+# Controle de Quadrimotores — Crazyflie (Simulação Offline e Voo Real)
 
-Script Python ([`crazyflie_indi_simulation.py`](crazyflie_indi_simulation.py)) para controle em tempo real de um Crazyflie via **ROS Noetic**, usando leitura de pose do **OptiTrack** (`/natnet_ros/cf1/pose`), joystick via `pygame` e visualização/gráficos com `matplotlib`.
-
----
-
-## Arquivos do repositório
-
-- `crazyflie_indi_simulation.py` — código principal de controle, leitura de sensores/joystick e plotagem dos resultados.
-- `Dockerfile` — imagem baseada em `ros:noetic-ros-base` com `rospy`, `std_msgs`, `std_srvs`, `geometry_msgs`, `python3-tk`, `numpy`, `scipy`, `matplotlib` e `pygame`.
-- `docker_noetic.sh` — script auxiliar para construir e abrir o container conectado à rede ROS, tela gráfica (X11) e joystick (`/dev/input`).
-- `.dockerignore` — evita enviar pastas locais (`.venv/`, `.git/`, etc.) durante o build do Docker.
-- `requirements.txt` — dependências Python (para uso fora do Docker, em máquina já com ROS Noetic nativo).
+Este repositório reúne o controlador unificado [`crazyflie_controle.py`](crazyflie_controle.py) para **simulação offline** e **voo real via ROS Noetic + OptiTrack**, além do ambiente Docker e lista de dependências Python.
 
 ---
 
-## Pré-requisitos
+## Arquivos do Repositório
 
-### No servidor ROS (ex.: `192.168.0.100`)
-- `roscore` rodando na porta `11311`.
-- Driver do Crazyflie ativo com os tópicos/serviços:
-  - `/cf1/arm` (`std_srvs/SetBool`)
-  - `/cf1/cmd_vel` (`geometry_msgs/Twist`)
-  - `/cf1/crazyflieIsFlying` (`std_msgs/Bool`)
-- NatNet/OptiTrack publicando:
-  - `/natnet_ros/cf1/pose` (`geometry_msgs/PoseStamped`)
-
-### Neste computador (Ubuntu 22.04)
-- Conectado na mesma sub-rede do servidor ROS (`192.168.0.x`, preferencialmente via cabo Ethernet).
-- **Joystick USB conectado** (o script lê o controle `0` via `pygame.joystick.Joystick(0)`).
-- **Docker** instalado (recomendado no Ubuntu 22.04, que não possui pacotes nativos do ROS Noetic via `apt`).
+- **`crazyflie_controle.py`**: Script único com troca automática de modo pela flag `--sem-animacao`:
+  - **Padrão (com animação)**: executa **simulação offline** completa (não depende de ROS, OptiTrack ou joystick), com animação 3D em tempo real e geração de 9 gráficos de desempenho.
+  - **Com `--sem-animacao`**: troca para **voo real via ROS Noetic**, conectando aos tópicos `/natnet_ros/<cf>/pose`, `/<cf>/crazyflieIsFlying`, `/<cf>/cmd_vel`, ao serviço `/<cf>/arm` e ao joystick (quando conectado).
+- **`Dockerfile` / `docker_noetic.sh`**: Ambiente containerizado com ROS Noetic (`std_msgs`, `geometry_msgs`) e bibliotecas Python configuradas para o voo real.
+- **`requirements.txt`**: Dependências Python para rodar a simulação offline fora do Docker.
 
 ---
 
-## Guia rápido (com Docker — Ubuntu 22.04)
+## Como Instalar e Executar
 
-### 1. Instalar o Docker (apenas uma vez)
+### 1. Simulação Offline (fora do Docker)
+
+Pré-requisito de sistema (para janela gráfica com TkAgg no Ubuntu/Debian):
+
 ```bash
-sudo apt update && sudo apt install -y docker.io
-sudo usermod -aG docker $USER && newgrp docker
+sudo apt update && sudo apt install -y python3-venv python3-tk
 ```
 
-### 2. Clonar e entrar na pasta
+Crie o ambiente virtual e instale as dependências Python:
+
 ```bash
-git clone git@github.com:PunkyBuddha/Controle-e-Modelagem-de-Quadmotores.git
-cd Controle-e-Modelagem-de-Quadmotores
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-### 3. Abrir o container ROS Noetic
-Na primeira vez, o script constrói a imagem `quadrotor-noetic` automaticamente:
-```bash
-./docker_noetic.sh
-```
-*(Se o mestre ROS estiver em outro IP que não `192.168.0.100`, exporte antes: `ROS_MASTER_URI=http://SEU_IP:11311 ./docker_noetic.sh`.)*
+Rode a simulação padrão (abre a animação 3D e os 9 gráficos ao final):
 
-### 4. Testar a conexão e rodar o código
-Já dentro do container (`root@...:/workspace#`):
 ```bash
-rostopic list
-python3 crazyflie_indi_simulation.py --sem-animacao
+python3 crazyflie_controle.py
 ```
 
-Opções disponíveis:
+Exemplos úteis:
+
 ```bash
-python3 crazyflie_indi_simulation.py \
-  --trajetoria lemniscata \   # lemniscata | waypoints | posicionamento
-  --controle icuas \          # icuas | linear
-  --sem-animacao              # recomendado no voo real (evita atrasar o loop com gráfico 3D)
+# Controlador linear em trajetória por waypoints por 45 segundos
+python3 crazyflie_controle.py --controle linear --trajetoria waypoints --duracao 45
+
+# Simulação em ambiente headless (sem abrir janela gráfica durante testes)
+MPLBACKEND=Agg python3 crazyflie_controle.py --duracao 20
 ```
 
-Para sair do container ao terminar, digite `exit`.
+> **Atenção:** a flag `--sem-animacao` **não** significa "simulação sem janela"; ela ativa o modo de **voo real via ROS**. Para simular offline sem interface gráfica, utilize `MPLBACKEND=Agg`.
 
 ---
 
-## Alternativa sem Docker (em PC já com ROS Noetic nativo / Ubuntu 20.04)
+### 2. Voo Real com Crazyflie (`--sem-animacao` no ROS Noetic)
+
+Construa a imagem Docker na primeira vez (ou sempre que alterar o `Dockerfile`; o `docker_noetic.sh` também constrói automaticamente se ela ainda não existir):
 
 ```bash
-sudo apt install -y python3-tk ros-noetic-std-msgs ros-noetic-std-srvs ros-noetic-geometry-msgs
-pip3 install -r requirements.txt
-
-source /opt/ros/noetic/setup.bash
-export ROS_MASTER_URI=http://192.168.0.100:11311
-export ROS_IP=$(hostname -I | awk '{print $1}')
-
-python3 crazyflie_indi_simulation.py --sem-animacao
+docker build -t quadrotor-noetic .
 ```
+
+Por padrão, o `docker_noetic.sh` configura `ROS_MASTER_URI=http://192.168.0.100:11311` e detecta o `ROS_IP` na faixa `192.168.0.*`. Caso utilize outro endereço de mestre ROS, exporte antes de executar:
+
+```bash
+export ROS_MASTER_URI=http://<IP_DO_MESTRE>:11311
+export ROS_IP=<SEU_IP_LOCAL>
+```
+
+Execute o voo real usando `--sem-animacao` dentro do container ROS Noetic:
+
+```bash
+./docker_noetic.sh python3 crazyflie_controle.py --sem-animacao
+```
+
+Para selecionar outro namespace de Crazyflie (padrão `cf1`) ou outra trajetória:
+
+```bash
+./docker_noetic.sh python3 crazyflie_controle.py --sem-animacao --cf cf2 --trajetoria posicionamento
+```
+
+Tópicos e serviços utilizados no modo real (`--cf <cf>`):
+- **Assinaturas:** `/natnet_ros/<cf>/pose` (`geometry_msgs/PoseStamped`) e `/<cf>/crazyflieIsFlying` (`std_msgs/Bool`)
+- **Publicação:** `/<cf>/cmd_vel` (`geometry_msgs/Twist`)
+- **Serviço:** `/<cf>/arm` (`std_srvs/SetBool`)
 
 ---
 
-## Problemas comuns
+## Parâmetros da CLI (`crazyflie_controle.py`)
 
-- **`permission denied` no `/var/run/docker.sock`:** rode `newgrp docker` no terminal (ou faça logout/login no Ubuntu após instalar o Docker).
-- **`pygame.error: Invalid joystick device number`:** conecte o joystick USB. Se plugou depois de abrir o container, saia (`exit`) e entre de novo com `./docker_noetic.sh`.
-- **Reconstruir a imagem após alterar o `Dockerfile`:** `./docker_noetic.sh --build`.
-- **Parar o experimento com segurança:** pressione `Ctrl+C` (envia comandos zerados no `/cf1/cmd_vel` antes de encerrar) ou aperte o botão `0` (A) do joystick para iniciar o pouso.
+| Flag | Valores | Padrão | Descrição |
+| --- | --- | --- | --- |
+| `--trajetoria` | `lemniscata`, `waypoints`, `posicionamento` | `lemniscata` | Trajetória de referência |
+| `--controle` | `icuas`, `linear` | `icuas` | Lei de controle |
+| `--sem-animacao` | flag | desativado | Troca de simulação offline para voo real via ROS |
+| `--duracao` | float (s) | `60.0` (sim) / `900.0` (real) | Tempo máximo de execução |
+| `--escala-atitude` | float | `1.0` | Ampliação visual de pitch/roll na animação 3D |
+| `--a-max` | float (m/s²) | adaptativo (`20.0`) | Aceleração correspondente a 60k PWM |
+| `--cf` | string | `cf1` | Namespace do drone no ROS/OptiTrack (modo real) |
